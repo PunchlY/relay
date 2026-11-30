@@ -57,7 +57,7 @@ const scopes = Object.entries<ScopeOptions>({
 function http(protocol: string) {
   return new Elysia({ prefix: `/${protocol}` }).get(
     "//*",
-    async ({ request, params }) => {
+    async ({ request, params, set }) => {
       const targetUrl = new URL(`${protocol}//${params["*"]}`);
       targetUrl.search = new URL(request.url).search;
 
@@ -84,21 +84,20 @@ function http(protocol: string) {
         encodeResponseBody: "manual",
       });
 
-      const upstreamHeaders = new Headers(upstream.headers);
+      set.status = upstream.status;
 
-      const cacheControl: CacheControlValue =
+      set.headers["cache-control"] = CacheControl.format(
         upstream.status >= 500
           ? { public: true, maxAge: 60 }
           : upstream.status >= 400
             ? { noStore: true }
-            : { public: true, ...scope.cacheControl };
+            : { public: true, ...scope.cacheControl },
+      );
 
-      upstreamHeaders.set("cache-control", CacheControl.format(cacheControl));
-      upstreamHeaders.set("vary", scope.headers.inherit.join());
+      set.headers.vary = scope.headers.inherit.join();
 
       return new Response(upstream.body, {
-        status: upstream.status,
-        headers: upstreamHeaders,
+        headers: new Headers(upstream.headers),
       });
     },
   );

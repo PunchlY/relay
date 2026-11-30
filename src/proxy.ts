@@ -29,26 +29,35 @@ const scopes = Object.entries<ScopeOptions>({
     cacheControl: { maxAge: 60 },
     headers: { accept: true },
   },
-}).map(([input, { stealth = false, cacheControl = {}, headers = {} }]) => {
-  return {
-    pattern: new URLPattern(input),
-    fetch: stealth ? stealthFetch : global.fetch,
-    cacheControl,
-    headers: {
-      inherit: Object.entries(headers)
-        .filter(([, value]) => value === true)
-        .map(([name]) => name),
-      set: Object.entries(headers).filter(
-        (pair): pair is [string, string] => typeof pair[1] === "string",
-      ),
+}).map(
+  ([
+    input,
+    {
+      stealth = false,
+      cacheControl = { noStore: true } satisfies CacheControlValue,
+      headers = {},
     },
-  };
-});
+  ]) => {
+    return {
+      pattern: new URLPattern(input),
+      fetch: stealth ? stealthFetch : global.fetch,
+      cacheControl,
+      headers: {
+        inherit: Object.entries(headers)
+          .filter(([, value]) => value === true)
+          .map(([name]) => name),
+        set: Object.entries(headers).filter(
+          (pair): pair is [string, string] => typeof pair[1] === "string",
+        ),
+      },
+    };
+  },
+);
 
 function http(protocol: string) {
   return new Elysia({ prefix: `/${protocol}` }).get(
     "//*",
-    async ({ request, params, set }) => {
+    async ({ request, params }) => {
       const targetUrl = new URL(`${protocol}//${params["*"]}`);
       targetUrl.search = new URL(request.url).search;
 
@@ -72,14 +81,10 @@ function http(protocol: string) {
         body: request.body,
         redirect: "follow",
         cache: "no-store",
+        encodeResponseBody: "manual",
       });
 
-      set.status = upstream.status;
-
-      set.headers =
-        upstream.headers instanceof Headers
-          ? Object.fromEntries(upstream.headers)
-          : upstream.headers;
+      const upstreamHeaders = new Headers(upstream.headers);
 
       const cacheControl: CacheControlValue =
         upstream.status >= 500
@@ -87,13 +92,14 @@ function http(protocol: string) {
           : upstream.status >= 400
             ? { noStore: true }
             : { public: true, ...scope.cacheControl };
-      set.headers["cache-control"] = CacheControl.format(cacheControl);
 
-      set.headers["cache-tag"] = "proxy";
+      upstreamHeaders.set("cache-control", CacheControl.format(cacheControl));
+      upstreamHeaders.set("vary", scope.headers.inherit.join());
 
-      set.headers.vary = scope.headers.inherit.join();
-
-      return upstream.body;
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers: upstreamHeaders,
+      });
     },
   );
 }
